@@ -40,17 +40,25 @@ def _log(msg):
     print(msg, flush=True)
 
 
-def _get_with_retry(params, url=BASE_URL, retries=4, timeout=60):
+# Codes HTTP transitoires : Hub'Eau renvoie régulièrement des 502 « Proxy Error »
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def _get_with_retry(params, url=BASE_URL, retries=6, timeout=120):
     for attempt in range(retries):
         try:
             resp = requests.get(url, params=params, timeout=timeout)
             resp.raise_for_status()
             return resp.json()
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+        except requests.exceptions.RequestException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            # Erreur HTTP définitive (400, 404...) : inutile de réessayer
+            if isinstance(exc, requests.exceptions.HTTPError) and status not in RETRY_STATUS:
+                raise
             if attempt == retries - 1:
                 raise
-            wait = 5 * 2 ** attempt
-            _log(f"    timeout, retry in {wait}s...")
+            wait = min(5 * 2 ** attempt, 120)
+            _log(f"    {status or type(exc).__name__}, retry in {wait}s...")
             time.sleep(wait)
 
 
