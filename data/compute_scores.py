@@ -40,17 +40,20 @@ def _log(msg):
     print(msg, flush=True)
 
 
-def _get_with_retry(params, url=BASE_URL, retries=4, timeout=60):
+def _get_with_retry(params, url=BASE_URL, retries=6, timeout=60):
+    """GET JSON, en réessayant sur toute erreur transitoire (réseau, réponse tronquée, 429, 5xx)."""
     for attempt in range(retries):
         try:
             resp = requests.get(url, params=params, timeout=timeout)
             resp.raise_for_status()
             return resp.json()
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
-            if attempt == retries - 1:
+        except requests.exceptions.RequestException as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            permanent = status is not None and 400 <= status < 500 and status != 429
+            if permanent or attempt == retries - 1:
                 raise
             wait = 5 * 2 ** attempt
-            _log(f"    timeout, retry in {wait}s...")
+            _log(f"    {type(exc).__name__} (HTTP {status}), retry in {wait}s...")
             time.sleep(wait)
 
 
@@ -63,7 +66,8 @@ def fetch_communes_udi() -> tuple:
     reseaux = {}
     names   = {}
     page    = 1
-    year    = datetime.now(timezone.utc).year
+    current_year = datetime.now(timezone.utc).year
+    year    = current_year
 
     while True:
         data = _get_with_retry({
@@ -74,6 +78,11 @@ def fetch_communes_udi() -> tuple:
         }, url=UDI_URL)
 
         count = data.get("count", 0)
+        # En début d'année, le référentiel de l'année en cours n'est pas encore publié
+        if page == 1 and not count and year == current_year:
+            _log(f"  [communes_udi] aucune donnée pour {year}, repli sur {year - 1}")
+            year -= 1
+            continue
         total = math.ceil(count / 10000) if count else 1
 
         for item in data.get("data", []):
